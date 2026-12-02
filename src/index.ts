@@ -1,7 +1,13 @@
 import { Plugin, showMessage } from "siyuan";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
-import { convertLatex, countLatexDelimiters, hasMarkdownMath } from "./latex";
+import {
+  convertLatex,
+  countLatexDelimiters,
+  ENVIRONMENT_ONLY_OPTIONS,
+  hasLatexEnvironment,
+  hasMarkdownMath,
+} from "./latex";
 import {
   extractMathNodes,
   extractSiyuanComments,
@@ -134,9 +140,10 @@ module.exports = class LatexPaste extends Plugin {
     textHTML: string,
     plain: { count: number; hasMath: boolean },
     html: { count: number; hasMath: boolean },
+    delegate: boolean,
   ): string | null {
     if (textHTML && html.hasMath) {
-      const { markdown, count, skipped } = this.htmlToMarkdown(textHTML);
+      const { markdown, count, skipped } = this.htmlToMarkdown(textHTML, delegate);
       // count 是 HTML 里真抽出来的公式，skipped 是躺在代码块里、本来就不该转的。
       // 两个加起来才对得上纯文本那份统计 —— 否则代码里的 \(x\) 会被当成
       // 「HTML 把公式抽丢了」，一路回退到纯文本，连代码块的围栏都保不住。
@@ -152,7 +159,9 @@ module.exports = class LatexPaste extends Plugin {
       this.log("HTML 里的公式没抽全，回退纯文本", { count, skipped, plainCount: plain.count });
     }
 
-    const result = convertLatex(textPlain);
+    // 原生兼容开着时只补环境：\(...\) 这类原样留给思源解析。
+    // 转成 $...$ 反而会踩坑 —— `$a<p/b$` 里的 `<p` 会被 Lute 当标签开头。
+    const result = convertLatex(textPlain, delegate ? ENVIRONMENT_ONLY_OPTIONS : undefined);
     if (result.count > 0) {
       return result.text;
     }
@@ -164,10 +173,57 @@ module.exports = class LatexPaste extends Plugin {
   }
 
   /**
+   * 思源 3.8.9 起原生就能在粘贴/导入时识别 LaTeX 定界符，
+   * 设置项「粘贴和导入时兼容 LaTeX 公式分隔符」默认开启。
+   *
+   * 为什么判断严格写 `=== true`、而不是思源源码里的 `!== false`：
+   * 老版本（3.8.0–3.8.8）根本没有这个字段，读到的是 undefined。按 `!== false`
+   * 判断会把老版本也当成「原生支持」，插件直接不干活 —— 那些版本上公式就没人转了。
+   * 所以只有明确读到 true（用户开着）才让步；字段缺失、或者用户关掉（false），
+   * 都按「原生不处理」算，插件照旧全量接管。
+   */
+  private nativeMathPaste(): boolean {
+    const editor = (window as any).siyuan?.config?.editor;
+    return editor?.mathDelimiterCompatibility === true;
+  }
+
+  /**
+   * 内容里有没有原生处理不了的 LaTeX 环境。
+   *
+   * 纯文本那份直接看；HTML 里环境名可能被标签拆开（\begin{<b>align</b>}），
+   * 所以先去掉代码块再去标签，让文本重新连起来。代码块里的 \begin 只是示例，不算。
+   */
+  private hasEnvironment(textPlain: string, textHTML: string): boolean {
+    if (hasLatexEnvironment(textPlain)) {
+      return true;
+    }
+    if (!textHTML) {
+      return false;
+    }
+    const text = textHTML
+      .replace(/<(pre|code)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]*>/g, "");
+    return hasLatexEnvironment(text);
+  }
+
+  /**
    * 两条粘贴路径共用的管道：先判断有没有公式，再决定走 HTML 还是纯文本。
    * 返回 null 表示这次粘贴不该接管。
    */
   private convertClipboard(textPlain: string, textHTML: string): string | null {
+    const nativeMath = this.nativeMathPaste();
+    // 原生已经能转 \(...\)、\[...\]、$$ 时，再接管只会帮倒忙：
+    // 一是把 rich HTML 降级成 Markdown（丢颜色、丢结构），
+    // 二是会把句子中间的公式拆成独立块，而原生现在能就地处理。
+    //
+    // 但有两种内容原生接不住，仍然要接管：
+    //   1. LaTeX 环境（align / equation …），原生完全不认；
+    //   2. 网页里已经渲染成 KaTeX / MathJax 的公式 —— 文本里早没有 \( 了，
+    //      原生只能把它当普通 DOM 粘进来，公式就丢了。
+    if (nativeMath && !this.hasEnvironment(textPlain, textHTML) && !hasMathNodes(textHTML)) {
+      this.log("原生已支持 LaTeX 定界符，本次粘贴交给思源");
+      return null;
+    }
     if (textHTML.length > MAX_HTML_LENGTH) {
       this.log("HTML 太大，跳过处理", { length: textHTML.length });
       return null;
@@ -179,7 +235,7 @@ module.exports = class LatexPaste extends Plugin {
     if (!plain.hasMath && !html.hasMath) {
       return null;
     }
-    return this.convertPayload(textPlain, textHTML, plain, html);
+    return this.convertPayload(textPlain, textHTML, plain, html, nativeMath);
   }
 
   /** 路径一：思源事件总线 */
@@ -567,7 +623,10 @@ module.exports = class LatexPaste extends Plugin {
     return this.turndown;
   }
 
-  private htmlToMarkdown(html: string): { markdown: string; count: number; skipped: number } {
+  private htmlToMarkdown(
+    html: string,
+    delegate = false,
+  ): { markdown: string; count: number; skipped: number } {
     let bodyHtml = html;
     const segments: MathSegment[] = [];
     try {
@@ -583,8 +642,12 @@ module.exports = class LatexPaste extends Plugin {
     }
 
     const stashed = stashMathInHtml(bodyHtml, segments);
-    const restored = restoreMath(this.turndownService().turndown(stashed.html), segments);
-    const result = convertLatex(restored);
+    const restored = restoreMath(
+      this.turndownService().turndown(stashed.html),
+      segments,
+      delegate,
+    );
+    const result = convertLatex(restored, delegate ? ENVIRONMENT_ONLY_OPTIONS : undefined);
     // 块级公式还原时会前后各带一个空行，和段落之间原有的空行叠起来就是三四个，
     // 粘进思源会多出空段落。和复制路径用同一套折叠规则
     const markdown = collapseBlankLines(result.text);

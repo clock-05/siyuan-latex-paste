@@ -208,10 +208,18 @@ function indentBody(body: string, prefix: string): string {
  *    会多出一行「只剩缩进的空壳」，还平白多出两个空行。
  * 2. 夹在文字中间的（行内公式、表格单元格里的），就地替换。
  */
-export function restoreMath(markdown: string, segments: MathSegment[]): string {
+export function restoreMath(markdown: string, segments: MathSegment[], nativeDelimiters = false): string {
   if (!segments.length) {
     return markdown;
   }
+
+  // 原生兼容开着时，行内/块级都还原成 LaTeX 定界符交回思源。
+  // 3.8.9+ 的 Lute 认这两种写法，而且比 `$...$` 稳：`$a<p/b$` 里的 `<p`
+  // 会被当成 HTML 标签开头，和后面的公式连成一段。
+  const inlineOpen = nativeDelimiters ? "\\(" : "$";
+  const inlineClose = nativeDelimiters ? "\\)" : "$";
+  const displayOpen = nativeDelimiters ? "\\[" : "$$";
+  const displayClose = nativeDelimiters ? "\\]" : "$$";
 
   const bodyOf = (index: number): string | null => {
     const segment = segments[index];
@@ -225,15 +233,15 @@ export function restoreMath(markdown: string, segments: MathSegment[]): string {
     }
     if (!segments[Number(index)].display) {
       // 行内公式不能跨行（Lute 见到换行就不认），多行的先压成一行
-      return `${prefix}$${body.replace(/\s*\n\s*/g, " ")}$`;
+      return `${prefix}${inlineOpen}${body.replace(/\s*\n\s*/g, " ")}${inlineClose}`;
     }
     // 有前缀（列表缩进、引用 >）说明公式已经在某个容器里，
     // 空行由容器的块结构提供，这里再加就会把容器撑断。
     // 没有前缀才需要自己补空行，让思源把它当成独立的块级公式
     if (prefix) {
-      return `${prefix}$$\n${indentBody(body, prefix)}\n${prefix}$$`;
+      return `${prefix}${displayOpen}\n${indentBody(body, prefix)}\n${prefix}${displayClose}`;
     }
-    return `\n\n$$\n${body}\n$$\n\n`;
+    return `\n\n${displayOpen}\n${body}\n${displayClose}\n\n`;
   });
 
   out = out.replace(HTML_TOKEN_RE, (_matched, index: string, offset: number) => {
@@ -242,12 +250,12 @@ export function restoreMath(markdown: string, segments: MathSegment[]): string {
       return "";
     }
     const { prefix, line } = linePrefix(out, offset);
-    // 单元格里塞不下 `$$` 多行公式：还原出的换行会把表格的一行拆成好几行，
-    // 整张表当场碎掉。表格里只能退成行内 `$…$`，连换行都要压成空格
+    // 单元格里塞不下多行公式：还原出的换行会把表格的一行拆成好几行，
+    // 整张表当场碎掉。表格里只能退成行内，连换行都要压成空格
     if (segments[Number(index)].display && !(line.trim().startsWith("|") && line.trim().length > 1)) {
-      return `\n\n${prefix}$$\n${indentBody(body, prefix)}\n${prefix}$$\n\n`;
+      return `\n\n${prefix}${displayOpen}\n${indentBody(body, prefix)}\n${prefix}${displayClose}\n\n`;
     }
-    return `$${body.replace(/\s*\n\s*/g, " ")}$`;
+    return `${inlineOpen}${body.replace(/\s*\n\s*/g, " ")}${inlineClose}`;
   });
 
   return out;

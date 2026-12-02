@@ -129,6 +129,131 @@ test("没有公式时不拦截，交回思源默认逻辑", async () => {
   assert.equal(resolved, null);
 });
 
+// ---- 思源 3.8.9+ 原生 LaTeX 定界符兼容：开启后插件只补「环境」这一块 ----
+
+/** 模拟 window.siyuan.config.editor.mathDelimiterCompatibility */
+async function withEditorConfig(editor, run) {
+  const win = globalThis.window;
+  win.siyuan = { config: { editor } };
+  try {
+    return await run();
+  } finally {
+    delete win.siyuan;
+  }
+}
+
+test("原生兼容开启时，行内 \\(...\\) 交给思源，不接管", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textPlain: "质能方程 \\(E=mc^2\\) 很著名",
+    });
+    assert.equal(prevented, false);
+    assert.equal(resolved, null);
+  });
+});
+
+test("原生兼容开启时，块级 \\[...\\] 与 $$ 也不接管", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const bracket = firePaste(handler, { textPlain: "\\[a^2+b^2=c^2\\]" });
+    assert.equal(bracket.prevented, false);
+    assert.equal(bracket.resolved, null);
+
+    const dollar = firePaste(handler, { textPlain: "$$\nx=1\n$$" });
+    assert.equal(dollar.prevented, false);
+    assert.equal(dollar.resolved, null);
+  });
+});
+
+test("原生兼容开启时，带 HTML 的行内公式也不接管，保住原格式", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textHTML: "<p>质能方程 <strong>\\(E=mc^2\\)</strong> 很著名</p>",
+      textPlain: "质能方程 E=mc^2 很著名",
+    });
+    assert.equal(prevented, false);
+    assert.equal(resolved, null);
+  });
+});
+
+test("原生兼容开启时，网页里已渲染成 KaTeX 的公式仍然接管（否则会丢）", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textHTML:
+        '<p>质能方程 <span class="katex"><span class="katex-mathml"><math>' +
+        '<semantics><annotation encoding="application/x-tex">E=mc^2</annotation>' +
+        "</semantics></math></span></span></p>",
+      textPlain: "质能方程 E=mc^2",
+    });
+    assert.equal(prevented, true);
+    // 原生兼容开着时交回 `\(...\)`，由思源自己解析，不再自己拼 $…$
+    assert.match(resolved.textPlain, /\\\(E=mc\^2\\\)/);
+  });
+});
+
+test("原生兼容开启时，含 < 的公式保持 \\(...\\) 形态，不会被拼成 $ 后误配", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { resolved } = firePaste(handler, {
+      textPlain:
+        "验证 \\(0.99<p/G<1.01\\) 以及 \\(N=\\pi(1-e^{-196})\\)。\n\n" +
+        "\\begin{align}\na &= 1\n\\end{align}",
+    });
+    // 环境要转成 $$ 块
+    assert.match(resolved.textPlain, /\$\$/);
+    // 行内公式原样留着，交给原生；绝不能被换成 $0.99<p/G<1.01$
+    assert.match(resolved.textPlain, /\\\(0\.99<p\/G<1\.01\\\)/);
+    assert.doesNotMatch(resolved.textPlain, /\$0\.99/);
+  });
+});
+
+test("原生兼容开启时，LaTeX 环境仍然接管（原生不认环境）", async () => {  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textPlain: "\\begin{align}\na &= 1 \\\\\nb &= 2\n\\end{align}",
+    });
+    assert.equal(prevented, true);
+    assert.match(resolved.textPlain, /\\begin\{align\}/);
+    assert.match(resolved.textPlain, /\$\$/);
+  });
+});
+
+test("原生兼容开启时，HTML 里被标签拆开的环境也能识别并接管", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: true }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented } = firePaste(handler, {
+      textHTML: "<p>\\begin{<b>align</b>}a&amp;=1\\end{<b>align</b>}</p>",
+      textPlain: "\\begin{align}a&=1\\end{align}",
+    });
+    assert.equal(prevented, true);
+  });
+});
+
+test("原生兼容关闭时，插件照旧全量接管", async () => {
+  await withEditorConfig({ mathDelimiterCompatibility: false }, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textPlain: "质能方程 \\(E=mc^2\\) 很著名",
+    });
+    assert.equal(prevented, true);
+    assert.equal(resolved.textPlain, "质能方程 $E=mc^2$ 很著名");
+  });
+});
+
+test("老版本没有这个配置字段时，插件照旧全量接管", async () => {
+  await withEditorConfig({}, async () => {
+    const { handler } = await createPlugin();
+    const { prevented, resolved } = firePaste(handler, {
+      textPlain: "质能方程 \\(E=mc^2\\) 很著名",
+    });
+    assert.equal(prevented, true);
+    assert.equal(resolved.textPlain, "质能方程 $E=mc^2$ 很著名");
+  });
+});
+
 test("思源内部复制的 siyuanHTML 不处理", async () => {
   const { handler } = await createPlugin();
   const { prevented } = firePaste(handler, {

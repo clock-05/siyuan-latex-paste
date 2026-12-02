@@ -17,7 +17,7 @@
 ## 2. 本地验证
 
 ```bash
-npm run verify   # 类型检查 + 105 个测试
+npm run verify   # 类型检查 + 118 个测试
 npm run build    # 构建到 dist/，并同步到 .env 里配的工作区
 ```
 

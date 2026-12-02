@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   convertLatex,
   countLatexDelimiters,
+  hasLatexEnvironment,
   hasMarkdownMath,
   looksLikeMath,
 } from "./.build/latex.mjs";
@@ -234,4 +235,33 @@ test("金额和普通词不算公式", () => {
 test("$dA$ 这种短公式能被 hasMarkdownMath 识别", () => {
   assert.equal(hasMarkdownMath("记 $dA$ 为面积测度"), true);
   assert.equal(hasMarkdownMath("这本书 $5 到 $10 之间"), false);
+});
+
+// ---- hasLatexEnvironment：3.8.9+ 原生只认定界符，不认环境 ----
+
+test("能认出 align / equation 等环境", () => {
+  assert.equal(hasLatexEnvironment("\\begin{align}\na&=1\n\\end{align}"), true);
+  assert.equal(hasLatexEnvironment("\\begin{equation}\nE=mc^2\n\\end{equation}"), true);
+  assert.equal(hasLatexEnvironment("前文\n\\begin{gather*}x\\end{gather*}"), true);
+});
+
+test("普通定界符不算环境", () => {
+  assert.equal(hasLatexEnvironment("\\(x=1\\)"), false);
+  assert.equal(hasLatexEnvironment("\\[x=1\\]"), false);
+  assert.equal(hasLatexEnvironment("$$\nx=1\n$$"), false);
+  assert.equal(hasLatexEnvironment(""), false);
+});
+
+test("代码块里的环境只是示例，不算", () => {
+  assert.equal(hasLatexEnvironment("```\n\\begin{align}x\\end{align}\n```"), false);
+  assert.equal(hasLatexEnvironment("`\\begin{align}`"), false);
+});
+
+test("hasLatexEnvironment 不会污染后续的转换（ENV_RE 的 lastIndex）", () => {
+  const text = "\\begin{align}a&=1\\end{align}";
+  assert.equal(hasLatexEnvironment(text), true);
+  // 检测跑过之后再转换，环境必须仍然被换掉
+  const result = convertLatex(text);
+  assert.equal(result.count, 1);
+  assert.match(result.text, /\$\$/);
 });

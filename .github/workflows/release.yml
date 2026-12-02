@@ -49,4 +49,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: package.zip
-          generate_release_notes: true
+          # 集市详情页展示这段。只写这一版真正改了的和实测过的基线，别承诺没跑过的版本。
+          body: |
+            **粘贴时给思源原生让路**：思源 3.8.9 起自己就能识别 `\(…\)` 和 `\[…\]`
+            （设置 → 编辑器 →「粘贴和导入时兼容 LaTeX 公式分隔符」，默认开）。
+            那个开关开着时，本插件只处理思源还不认的 `\begin{align}`、`equation` 这类环境，
+            其余交给思源 —— 网页复制来的富文本不再被降级成 Markdown，句子中间的公式也不会被拆成独立块。
+            开关关掉、或思源是 3.8.8 及更早，插件照旧全量转换。
+
+            **复制成 Markdown** 那半边不变：块图标菜单 / 内容右键菜单 / 命令面板，
+            把思源公式还原成带 `$` 的 Markdown。
+
+            **兼容 SiYuan 3.8.12**（本版完整测试基线）；最低 3.8.0。
+
+            **Steps aside for SiYuan's native support.** Since 3.8.9 SiYuan recognises `\(…\)`
+            and `\[…\]` itself. While that switch is on, this plugin only converts what SiYuan still
+            cannot — environments such as `\begin{align}` — so rich HTML is no longer downgraded to
+            Markdown and mid-sentence formulas are no longer split into separate blocks.
+            With the switch off (or on 3.8.8 and older) the plugin converts everything as before.
+
+            **Compatible with SiYuan 3.8.12**, minimum 3.8.0.

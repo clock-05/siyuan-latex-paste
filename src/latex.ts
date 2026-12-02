@@ -37,6 +37,19 @@ const DEFAULT_OPTIONS: LatexConvertOptions = {
   environments: true,
 };
 
+/**
+ * 思源 3.8.9+ 原生兼容开着时用这组选项：只转环境，`\(...\)`、`\[...\]`、`$$` 全部原样留着。
+ *
+ * 为什么不能顺手转成 `$...$`：`$` 行内公式遇到 `<` 会被 Lute 当成 HTML 标签的开头
+ * （`\(0.99<p/G<1.01\)` 转成 `$0.99<p/G<1.01$` 之后，它会和下一段公式配成一条，
+ * 中间的正文全被吞进去）。原生处理 `\(...\)` 没这个问题，所以交给它。
+ */
+export const ENVIRONMENT_ONLY_OPTIONS: LatexConvertOptions = {
+  inline: false,
+  display: false,
+  environments: true,
+};
+
 /** 代码块 / 行内代码：这些区域里的内容一律不动 */
 const CODE_SEGMENT = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`+[^`\n]*?`+)/g;
 
@@ -57,6 +70,13 @@ const ENV_RE = new RegExp(
   `(?<!\\\\)\\\\begin\\{(${LATEX_ENV_NAMES})\\}([\\s\\S]*?)(?<!\\\\)\\\\end\\{\\1\\}`,
   "g",
 );
+/**
+ * 只用来「有没有环境」的判断，不带 g。
+ *
+ * ENV_RE 带 g，`test()` 会记住 lastIndex，下一次 `replace()` 会从中间开始扫，
+ * 结果就是随机的漏转。检测单独用一份不带 g 的，两边互不干扰。
+ */
+const ENV_TEST_RE = new RegExp(ENV_RE.source);
 const BRACKET_RE = /(?<!\\)\\\[([\s\S]*?)(?<!\\)\\\]/g;
 const PAREN_RE = /(?<!\\)\\\(([\s\S]*?)(?<!\\)\\\)/g;
 
@@ -186,32 +206,38 @@ function convertSegment(segment: string, options: LatexConvertOptions): LatexCon
   //   设 $$ A(z) $$ 记Levi矩阵 $$ B(z) $$
   // 会被切成一堆行内公式，连中文段落都被吞进公式里，\begin{aligned} 也会丢掉 \end{aligned}。
   // 用户看到的就是「公式环境不匹配」。所以这里把行中间的 $$ 整体搬到独立行上。
-  let text = segment.replace(
-    DISPLAY_MATH,
-    (matched: string, offset: number, whole: string) => {
-      if (isStandalone(whole, offset, matched.length)) {
-        stash.push(matched);
+  //
+  // display 关掉时（原生兼容开着、只补环境那种模式）整步跳过：$$ 交给思源自己处理，
+  // 3.8.12 已经能就地嵌块，不需要我们再拆句子。
+  let text = segment;
+  if (options.display) {
+    text = text.replace(
+      DISPLAY_MATH,
+      (matched: string, offset: number, whole: string) => {
+        if (isStandalone(whole, offset, matched.length)) {
+          stash.push(matched);
+          return placeholder(stash.length - 1);
+        }
+        const inner = matched.slice(2, -2);
+        // 落单的 $$ 可能一直配到后文去，中间隔着整段中文或空行。这种不要包成公式
+        if (looksLikeProse(inner) || spansParagraphs(inner)) {
+          stash.push(matched);
+          return placeholder(stash.length - 1);
+        }
+        const converted = blockMath(inner);
+        if (!converted) {
+          stash.push(matched);
+          return placeholder(stash.length - 1);
+        }
+        count++;
+        blockInserted = true;
+        // 必须也收进 stash：下面第 2 步还要处理 \begin{align} 这类环境，
+        // 刚生成的 $$ 块如果不藏起来，里面的环境会被再包一层 $$，整段直接炸掉。
+        stash.push(converted);
         return placeholder(stash.length - 1);
-      }
-      const inner = matched.slice(2, -2);
-      // 落单的 $$ 可能一直配到后文去，中间隔着整段中文或空行。这种不要包成公式
-      if (looksLikeProse(inner) || spansParagraphs(inner)) {
-        stash.push(matched);
-        return placeholder(stash.length - 1);
-      }
-      const converted = blockMath(inner);
-      if (!converted) {
-        stash.push(matched);
-        return placeholder(stash.length - 1);
-      }
-      count++;
-      blockInserted = true;
-      // 必须也收进 stash：下面第 2 步还要处理 \begin{align} 这类环境，
-      // 刚生成的 $$ 块如果不藏起来，里面的环境会被再包一层 $$，整段直接炸掉。
-      stash.push(converted);
-      return placeholder(stash.length - 1);
-    },
-  );
+      },
+    );
+  }
 
   // 2. LaTeX 环境
   if (options.environments) {
@@ -359,6 +385,20 @@ export function hasMarkdownMath(input: string): boolean {
     return false;
   }
   return matches.some((matched) => looksLikeMath(matched.slice(1, -1)));
+}
+
+/**
+ * 内容里有没有 LaTeX 环境（\begin{align} 这类）。
+ *
+ * 用途只有一个：思源 3.8.9+ 自己就能识别 \(...\)、\[...\]、$$，但**不认环境**。
+ * 所以开启原生兼容后，只有带环境的内容还需要插件接管。
+ * 代码块里的 \begin{align} 只是示例，不算。
+ */
+export function hasLatexEnvironment(input: string): boolean {
+  if (!input) {
+    return false;
+  }
+  return ENV_TEST_RE.test(stripCode(input));
 }
 
 /** 统计公式个数，用于「HTML 转换是否丢公式」的兜底判断 */
